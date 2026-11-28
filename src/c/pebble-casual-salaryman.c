@@ -36,15 +36,13 @@ typedef struct ClaySettings {
 static Window *s_window;
 
 static Layer *s_chrome_layer;
-static TextLayer *s_week_label_layer;
 static Layer *s_week_value_layer;
 static Layer *s_weekday_strip_layer;
 static Layer *s_middle_frame_layer;
-static TextLayer *s_battery_label_layer;
 static Layer *s_battery_icon_layer;
 static Layer *s_date_layer;
 static Layer *s_time_big_layer;
-static TextLayer *s_ampm_layer;
+static Layer *s_ampm_layer;
 static Layer *s_time_sec_layer;
 static Layer *s_alarm_value_layer;
 static Layer *s_bottom_band_layer;
@@ -63,6 +61,10 @@ static ClaySettings s_settings;
 static int s_battery_percent = 100;
 static int s_last_mday = -1;
 static int s_today_index = 0; // 0=Mon .. 6=Sun
+
+// Which AM/PM annunciator is lit; neither in 24h mode.
+typedef enum { AMPM_NONE, AMPM_AM, AMPM_PM } AmPm;
+static AmPm s_ampm = AMPM_NONE;
 
 // Current temperature in tenths of a degree Celsius, as sent by the phone.
 #define WEATHER_TEMP_NONE INT16_MIN
@@ -95,12 +97,16 @@ static int s_weather_condition = -1; // WMO weather code, -1 = unknown/no data
 #define TIME_Y (ROW_MIDDLE_Y + 13)
 #define MIDDLE_DIVIDER_Y (ROW_MIDDLE_Y + 63)
 #define DATE_ROW_Y (ROW_MIDDLE_Y + 71)
-#define DATE_WEEK_DIVIDER_X 102
+#define DATE_WEEK_DIVIDER_X 100
+// White inside of the LCD's inner border line, which sits 4px in from each
+// screen edge.
+#define LCD_INNER_X 5
+#define LCD_INNER_W 190
 #define FOOTER_Y 212
 
 // Red-bordered white content area between the header and footer, wrapped in a
-// blue border with a black gap. On the left and right the blue border and gap
-// fall just off-screen, so only the red shows there.
+// blue border with a black gap. On the left and right all of the borders fall
+// just off-screen, so the bands and the LCD run from edge to edge.
 #define CONTENT_FRAME_Y 38
 #define CONTENT_FRAME_H 170
 #define CONTENT_FRAME_RADIUS 16
@@ -125,10 +131,10 @@ typedef enum {
   WEATHER_UNKNOWN
 } WeatherBucket;
 
-static const char *const WEEKDAY_ABBR[7] = {"MO", "TU", "WE", "TH",
-                                            "FR", "SA", "SU"};
+static const char *const WEEKDAY_ABBR[7] = {"M", "T", "W", "T",
+                                            "F", "S", "S"};
 
-static char s_week_buf[4];
+static char s_week_buf[6];
 static char s_date_buf[16];
 static char s_time_big_buf[6];
 static char s_time_sec_buf[4];
@@ -271,25 +277,31 @@ static int prv_iso_weeks_in_year(int year) {
 
 // ISO-8601 week number: weeks start on Monday, and week 1 is the one holding
 // the year's first Thursday. Early January days can belong to the previous
-// year's last week (52 or 53), late December days to next year's week 1.
-static int prv_iso_week_number(struct tm *tick_time) {
+// year's last week (52 or 53), late December days to next year's week 1;
+// `iso_year` receives the year the week belongs to.
+static int prv_iso_week_number(struct tm *tick_time, int *iso_year) {
   int wday = tick_time->tm_wday; // 0=Sun..6=Sat
   int dow_mon0 = (wday == 0) ? 6 : wday - 1;
   int year = tick_time->tm_year + 1900;
   int week = (tick_time->tm_yday - dow_mon0 + 10) / 7;
+  *iso_year = year;
   if (week < 1) {
+    *iso_year = year - 1;
     week = prv_iso_weeks_in_year(year - 1);
   } else if (week > prv_iso_weeks_in_year(year)) {
+    *iso_year = year + 1;
     week = 1;
   }
   return week;
 }
 
 static void prv_update_date_and_week(struct tm *tick_time) {
-  // Right-aligned like a real LCD, so week 7 shows as a ghost 8 followed by a
-  // lit 7.
-  snprintf(s_week_buf, sizeof(s_week_buf), "%2d",
-           prv_iso_week_number(tick_time));
+  // This week out of the weeks in its year, e.g. "48/53". Right-aligned like a
+  // real LCD, so week 7 shows as a ghost 8 followed by a lit 7.
+  int iso_year;
+  int week = prv_iso_week_number(tick_time, &iso_year);
+  snprintf(s_week_buf, sizeof(s_week_buf), "%2d/%2d", week,
+           prv_iso_weeks_in_year(iso_year));
   layer_mark_dirty(s_week_value_layer);
 
   int wday = tick_time->tm_wday;              // 0=Sun..6=Sat
@@ -306,10 +318,12 @@ static void prv_update_time_display(struct tm *tick_time) {
   prv_format_hhmm(s_time_big_buf, sizeof(s_time_big_buf), tick_time, ' ');
   layer_mark_dirty(s_time_big_layer);
 
-  bool show_ampm = !prv_use_24h();
-  layer_set_hidden(text_layer_get_layer(s_ampm_layer), !show_ampm);
-  if (show_ampm) {
-    text_layer_set_text(s_ampm_layer, tick_time->tm_hour < 12 ? "AM" : "PM");
+  AmPm ampm = prv_use_24h()           ? AMPM_NONE
+              : tick_time->tm_hour < 12 ? AMPM_AM
+                                        : AMPM_PM;
+  if (ampm != s_ampm) {
+    s_ampm = ampm;
+    layer_mark_dirty(s_ampm_layer);
   }
 
   if (s_seconds_ticking) {
@@ -354,36 +368,8 @@ static void prv_tick_handler(struct tm *tick_time, TimeUnits units_changed) {
   }
 }
 
-#define BATTERY_BAR_COUNT 10
-#define BATTERY_BAR_WIDTH 3
-#define BATTERY_BAR_GAP 1
-#define ICON_BADGE_PADDING 3
 #define ICON_BADGE_RADIUS 3
-
-static void prv_battery_icon_update_proc(Layer *layer, GContext *ctx) {
-  GRect bounds = layer_get_bounds(layer);
-
-  GRect inner = GRect(bounds.origin.x + ICON_BADGE_PADDING,
-                      bounds.origin.y + ICON_BADGE_PADDING - 1,
-                      bounds.size.w - ICON_BADGE_PADDING * 2,
-                      bounds.size.h - (ICON_BADGE_PADDING - 1) * 2);
-
-  int total_w = BATTERY_BAR_COUNT * BATTERY_BAR_WIDTH +
-                (BATTERY_BAR_COUNT - 1) * BATTERY_BAR_GAP;
-  int start_x = inner.origin.x + (inner.size.w - total_w) / 2;
-  int bar_h = inner.size.h;
-  int filled = (s_battery_percent * BATTERY_BAR_COUNT + 50) / 100;
-  if (filled > BATTERY_BAR_COUNT)
-    filled = BATTERY_BAR_COUNT;
-
-  for (int i = 0; i < BATTERY_BAR_COUNT; i++) {
-    GRect bar = GRect(start_x + i * (BATTERY_BAR_WIDTH + BATTERY_BAR_GAP),
-                      inner.origin.y, BATTERY_BAR_WIDTH, bar_h);
-    graphics_context_set_fill_color(ctx,
-                                    i < filled ? GColorWhite : GColorDarkGray);
-    graphics_fill_rect(ctx, bar, 0, GCornerNone);
-  }
-}
+#define LCD_WINDOW_RADIUS 3
 
 static void prv_battery_callback(BatteryChargeState state) {
   s_battery_percent = state.charge_percent;
@@ -558,8 +544,7 @@ static const uint8_t SEG_DIGITS[10] = {
 };
 
 // One readout: `pattern` lays out the slots and doubles as the ghost ('8' =
-// digit,
-// '-' = dash-only slot, ':' = colon). `text` holds the lit characters, one per
+// digit, '-' = dash-only slot, ':' = colon, '/' = slash). `text` holds the lit characters, one per
 // slot; a space or a missing (past end of string) character leaves that slot
 // unlit. Each segment's pixels, precomputed as a few rectangles: the mitered
 // end rows plus one merged rectangle for the straight body. 2 * thickness + 1
@@ -592,6 +577,8 @@ static uint8_t prv_seg_mask(char c) {
 }
 
 static int prv_seg_slot_width(const SegDisplay *d, char pattern_char) {
+  if (pattern_char == '/')
+    return d->digit_w * 2 / 3;
   return pattern_char == ':' ? d->thickness + 2 : d->digit_w;
 }
 
@@ -691,6 +678,18 @@ static void prv_draw_seg_digit(GContext *ctx, const SegDisplay *d, int x, int y,
   }
 }
 
+// A slash leaning across the full digit height, `thickness` wide on each row.
+static void prv_draw_seg_slash(GContext *ctx, const SegDisplay *d, int x,
+                               int y) {
+  int w = prv_seg_slot_width(d, '/');
+  int h = d->digit_h;
+  for (int row = 0; row < h; row++) {
+    int dx = (h - 1 - row) * (w - d->thickness) / (h - 1);
+    graphics_fill_rect(ctx, GRect(x + dx, y + row, d->thickness, 1), 0,
+                       GCornerNone);
+  }
+}
+
 static void prv_draw_seg_colon(GContext *ctx, const SegDisplay *d, int x,
                                int y) {
   int t = d->thickness;
@@ -715,6 +714,9 @@ static void prv_draw_seg_pass(GContext *ctx, const SegDisplay *d, int x, int y,
     if (slot == ':') {
       if (c == ':')
         prv_draw_seg_colon(ctx, d, x, y);
+    } else if (slot == '/') {
+      if (c == '/')
+        prv_draw_seg_slash(ctx, d, x, y);
     } else {
       uint8_t mask = prv_seg_mask(c);
       if (mask)
@@ -812,11 +814,62 @@ static void prv_weather_temp_update_proc(Layer *layer, GContext *ctx) {
       ctx, GPoint(end_x + 5, layer_get_bounds(layer).origin.y + 3), 3);
 }
 
-#define WEEKDAY_BOX_PAD_X 3
-#define WEEKDAY_BOX_RADIUS 3
+// Top row: battery gauge on the left, weekday strip on the right, both in
+// the same Casio style - printed labels over a small LCD strip of markers, a
+// stippled ghost for each unlit one. Both span the visible part of the band
+// above the middle frame. Layer coordinates.
+#define TOP_ROW_CONTENT_Y 4
+#define TOP_ROW_CONTENT_H 23
+#define TOP_ROW_SIDE_INSET 10
+#define MARKER_SLOT_W 17
+#define MARKER_STRIP_H 11
+#define MARKER_W 9
+#define MARKER_H 5
+#define WEEKDAY_STRIP_W (MARKER_SLOT_W * 7)
+#define BATTERY_CELLS 3
+#define BATTERY_STRIP_W (MARKER_SLOT_W * BATTERY_CELLS)
 
-// Casio-style weekday strip: two-letter days in faint gray, with today "lit" as
-// white text in a small black rounded box.
+// Draws a printed label (Gothic 14 bold, whose capitals start 5px below the top
+// of the text box) centered over a `w` wide area starting at `x`.
+static void prv_draw_top_row_label(GContext *ctx, const char *text, int x,
+                                   int w) {
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, text, s_font_weekday,
+                     GRect(x, TOP_ROW_CONTENT_Y - 5, w, 18),
+                     GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+}
+
+// Draws a white LCD strip of `count` marker slots starting at `x`, with the
+// markers whose bit is set in `lit_mask` lit and the rest ghosted.
+static void prv_draw_marker_strip(Layer *layer, GContext *ctx, int x,
+                                  int count, uint8_t lit_mask) {
+  int strip_y = TOP_ROW_CONTENT_Y + TOP_ROW_CONTENT_H - MARKER_STRIP_H;
+  int marker_y = strip_y + (MARKER_STRIP_H - MARKER_H) / 2;
+  GRect strip = GRect(x - 1, strip_y, MARKER_SLOT_W * count + 2,
+                      MARKER_STRIP_H);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, strip, LCD_WINDOW_RADIUS, GCornersAll);
+
+  graphics_context_set_antialiased(ctx, false);
+  for (int pass = 0; pass < 2; pass++) {
+    bool lit = pass == 1;
+    graphics_context_set_fill_color(ctx, lit ? GColorBlack : GHOST_COLOR);
+    for (int i = 0; i < count; i++) {
+      if (((lit_mask >> i) & 1) != lit)
+        continue;
+      graphics_fill_rect(ctx,
+                         GRect(x + i * MARKER_SLOT_W +
+                                   (MARKER_SLOT_W - MARKER_W) / 2,
+                               marker_y, MARKER_W, MARKER_H),
+                         0, GCornerNone);
+    }
+    if (!lit)
+      prv_stipple_ghost(ctx, layer_convert_rect_to_screen(layer, strip));
+  }
+  graphics_context_set_antialiased(ctx, true);
+}
+
+// Weekday strip: printed day letters, today's marker lit.
 static void prv_weekday_strip_update_proc(Layer *layer, GContext *ctx) {
   GRect band = layer_get_bounds(layer);
 
@@ -827,34 +880,108 @@ static void prv_weekday_strip_update_proc(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, GColorBlack);
   graphics_fill_rect(ctx, band, CONTENT_FRAME_RADIUS, GCornersTop);
 
-  // Days centered in the visible part of the band, above the middle frame.
-  int visible_h = ROW_MIDDLE_Y - ROW_TOP_Y;
-  GRect bounds =
-      GRect(band.origin.x + 5, band.origin.y + visible_h / 2 - 10, 182, 19);
-  int slot_w = bounds.size.w / 7;
+  int strip_x = band.size.w - TOP_ROW_SIDE_INSET - WEEKDAY_STRIP_W;
   int first_day = s_settings.FirstDayOfWeek == FIRST_DAY_SUNDAY ? 6 : 0;
-
+  uint8_t lit_mask = 0;
   for (int i = 0; i < 7; i++) {
-    GRect slot = GRect(bounds.origin.x + i * slot_w, bounds.origin.y, slot_w,
-                       bounds.size.h);
     int day = (first_day + i) % 7; // 0=Mon..6=Sun
-    bool today = day == s_today_index;
-
-    if (today) {
-      GSize text_size = graphics_text_layout_get_content_size(
-          WEEKDAY_ABBR[day], s_font_weekday, slot, GTextOverflowModeFill,
-          GTextAlignmentCenter);
-      int box_w = text_size.w + WEEKDAY_BOX_PAD_X * 2;
-      GRect box = GRect(slot.origin.x + (slot_w - box_w) / 2,
-                        bounds.origin.y + 3, box_w, bounds.size.h - 4);
-      graphics_context_set_fill_color(ctx, GColorWhite);
-      graphics_fill_rect(ctx, box, WEEKDAY_BOX_RADIUS, GCornersAll);
-    }
-
-    graphics_context_set_text_color(ctx, today ? GColorBlack : GColorLightGray);
-    graphics_draw_text(ctx, WEEKDAY_ABBR[day], s_font_weekday, slot,
-                       GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+    prv_draw_top_row_label(ctx, WEEKDAY_ABBR[day],
+                           strip_x + i * MARKER_SLOT_W, MARKER_SLOT_W);
+    if (day == s_today_index)
+      lit_mask |= 1 << i;
   }
+  prv_draw_marker_strip(layer, ctx, strip_x, 7, lit_mask);
+}
+
+// Battery gauge: "BAT" over one marker per cell, filled from the left. Its
+// layer sits on the weekday band, with the same top as the band.
+static void prv_battery_icon_update_proc(Layer *layer, GContext *ctx) {
+  // Round up, so a nearly empty battery still shows one cell until it is dead.
+  int filled = (s_battery_percent * BATTERY_CELLS + 99) / 100;
+  if (filled > BATTERY_CELLS)
+    filled = BATTERY_CELLS;
+
+  prv_draw_top_row_label(ctx, "BAT", 1, BATTERY_STRIP_W);
+  prv_draw_marker_strip(layer, ctx, 1, BATTERY_CELLS, (1 << filled) - 1);
+}
+
+// LCD annunciators: fixed words in a tiny block font, 5 rows tall with each
+// pixel drawn as an ANNUNCIATOR_PX square, like the printed-in-the-glass
+// indicators of a real LCD. Glyph rows are bitmasks, leftmost pixel highest.
+#define ANNUNCIATOR_PX 2
+#define ANNUNCIATOR_GAP 4
+
+typedef struct AnnunciatorGlyph {
+  char c;
+  uint8_t w;
+  uint8_t rows[5];
+} AnnunciatorGlyph;
+
+static const AnnunciatorGlyph ANNUNCIATOR_GLYPHS[] = {
+    {'A', 3, {0x2, 0x5, 0x7, 0x5, 0x5}},
+    {'P', 3, {0x6, 0x5, 0x6, 0x4, 0x4}},
+    {'M', 5, {0x11, 0x1B, 0x15, 0x11, 0x11}},
+};
+
+static const AnnunciatorGlyph *prv_annunciator_glyph(char c) {
+  for (size_t i = 0; i < ARRAY_LENGTH(ANNUNCIATOR_GLYPHS); i++) {
+    if (ANNUNCIATOR_GLYPHS[i].c == c)
+      return &ANNUNCIATOR_GLYPHS[i];
+  }
+  return NULL;
+}
+
+static int prv_annunciator_width(const char *text) {
+  int w = 0;
+  for (; *text; text++) {
+    const AnnunciatorGlyph *g = prv_annunciator_glyph(*text);
+    if (g)
+      w += (g->w + 1) * ANNUNCIATOR_PX;
+  }
+  return w ? w - ANNUNCIATOR_PX : 0;
+}
+
+// Draws `text` with its top-left at (x, y), in the current fill color.
+static void prv_draw_annunciator(GContext *ctx, const char *text, int x,
+                                 int y) {
+  for (; *text; text++) {
+    const AnnunciatorGlyph *g = prv_annunciator_glyph(*text);
+    if (!g)
+      continue;
+    for (int row = 0; row < 5; row++) {
+      for (int col = 0; col < g->w; col++) {
+        if (g->rows[row] & (1 << (g->w - 1 - col))) {
+          graphics_fill_rect(ctx,
+                             GRect(x + col * ANNUNCIATOR_PX,
+                                   y + row * ANNUNCIATOR_PX, ANNUNCIATOR_PX,
+                                   ANNUNCIATOR_PX),
+                             0, GCornerNone);
+        }
+      }
+    }
+    x += (g->w + 1) * ANNUNCIATOR_PX;
+  }
+}
+
+// "AM" and "PM" side by side, both always there as ghosts, with the current
+// one lit (neither in 24h mode).
+static void prv_ampm_update_proc(Layer *layer, GContext *ctx) {
+  int pm_x = prv_annunciator_width("AM") + ANNUNCIATOR_GAP;
+  graphics_context_set_antialiased(ctx, false);
+
+  graphics_context_set_fill_color(ctx, GHOST_COLOR);
+  prv_draw_annunciator(ctx, "AM", 0, 0);
+  prv_draw_annunciator(ctx, "PM", pm_x, 0);
+  prv_stipple_ghost(
+      ctx, layer_convert_rect_to_screen(layer, layer_get_bounds(layer)));
+
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  if (s_ampm == AMPM_AM) {
+    prv_draw_annunciator(ctx, "AM", 0, 0);
+  } else if (s_ampm == AMPM_PM) {
+    prv_draw_annunciator(ctx, "PM", pm_x, 0);
+  }
+  graphics_context_set_antialiased(ctx, true);
 }
 
 static void prv_header_bg_update_proc(Layer *layer, GContext *ctx) {
@@ -943,7 +1070,7 @@ static void prv_middle_frame_update_proc(Layer *layer, GContext *ctx) {
 #define BOTTOM_ALARM_RECT GRect(129, BOTTOM_DIGITS_Y, 57, 17) // "88:88"
 #define BOTTOM_WINDOW_PAD_X 2
 #define BOTTOM_WINDOW_PAD_Y 2
-#define BOTTOM_WINDOW_RADIUS 3
+#define BOTTOM_WINDOW_RADIUS LCD_WINDOW_RADIUS
 #define BOTTOM_LABEL_GAP 3
 
 // Draws a white window around `digits` (screen coordinates) and a white label
@@ -958,7 +1085,7 @@ static void prv_draw_lcd_window(GContext *ctx, GRect band_frame, GRect digits,
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, window, BOTTOM_WINDOW_RADIUS, GCornersAll);
 
-  // Gothic 14 bold, like the BATTERY and WEEK labels: its capitals are 9px tall
+  // Gothic 14 bold, like the WEEK label: its capitals are 9px tall
   // and start 5px below the top of the text box.
   GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
   const int label_w = 40;
@@ -1174,7 +1301,6 @@ static void prv_window_load(Window *window) {
   s_font_brand =
       fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_BRAND_12));
 
-  GFont label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
   s_font_weekday = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
 
   s_chrome_layer = layer_create(bounds);
@@ -1200,31 +1326,38 @@ static void prv_window_load(Window *window) {
 
   // Content frame (black sides with rounded inner corners)
   s_content_frame_layer = layer_create(
-      GRect(-OUTER_FRAME_INSET, CONTENT_FRAME_Y - OUTER_FRAME_INSET,
-            bounds.size.w + OUTER_FRAME_INSET * 2,
+      GRect(-OUTER_FRAME_INSET - CONTENT_FRAME_BORDER,
+            CONTENT_FRAME_Y - OUTER_FRAME_INSET,
+            bounds.size.w + (OUTER_FRAME_INSET + CONTENT_FRAME_BORDER) * 2,
             CONTENT_FRAME_H + OUTER_FRAME_INSET * 2));
   layer_set_update_proc(s_content_frame_layer, prv_content_frame_update_proc);
   layer_add_child(window_layer, s_content_frame_layer);
 
   // Top row: weekday strip on a black band
   s_weekday_strip_layer = layer_create(GRect(
-      CONTENT_FRAME_BORDER, ROW_TOP_Y, bounds.size.w - CONTENT_FRAME_BORDER * 2,
+      0, ROW_TOP_Y, bounds.size.w,
       ROW_MIDDLE_Y + MIDDLE_FRAME_RADIUS - ROW_TOP_Y));
   layer_set_update_proc(s_weekday_strip_layer, prv_weekday_strip_update_proc);
   layer_add_child(window_layer, s_weekday_strip_layer);
+
+  // Top row, left: battery gauge on the weekday band
+  s_battery_icon_layer = layer_create(
+      GRect(TOP_ROW_SIDE_INSET - 1, ROW_TOP_Y,
+            BATTERY_STRIP_W + 2, TOP_ROW_CONTENT_Y + TOP_ROW_CONTENT_H));
+  layer_set_update_proc(s_battery_icon_layer, prv_battery_icon_update_proc);
+  layer_add_child(window_layer, s_battery_icon_layer);
 
   // Middle row: time on top, date + week below, evenly spaced inside the frame
   // Bottom row: temperature and alarm in small LCD windows on a black band
   int white_bottom = CONTENT_FRAME_Y + CONTENT_FRAME_H - CONTENT_FRAME_BORDER;
   int band_top = ROW_BOTTOM_Y - MIDDLE_FRAME_RADIUS;
   s_bottom_band_layer = layer_create(
-      GRect(CONTENT_FRAME_BORDER, band_top,
-            bounds.size.w - CONTENT_FRAME_BORDER * 2, white_bottom - band_top));
+      GRect(0, band_top, bounds.size.w, white_bottom - band_top));
   layer_set_update_proc(s_bottom_band_layer, prv_bottom_band_update_proc);
   layer_add_child(window_layer, s_bottom_band_layer);
 
   s_middle_frame_layer =
-      layer_create(GRect(1, ROW_MIDDLE_Y, 198, MIDDLE_FRAME_H));
+      layer_create(GRect(0, ROW_MIDDLE_Y, bounds.size.w, MIDDLE_FRAME_H));
   layer_set_update_proc(s_middle_frame_layer, prv_middle_frame_update_proc);
   layer_add_child(window_layer, s_middle_frame_layer);
 
@@ -1233,30 +1366,29 @@ static void prv_window_load(Window *window) {
       28, 42, 5, 5, prv_seg_display_update_proc);
   layer_add_child(window_layer, s_time_big_layer);
 
-  // AM/PM indicator in 12h mode, above the seconds, its capitals level with
-  // the top of the big digits (Gothic 14 bold capitals start 5px into the box).
-  s_ampm_layer = prv_create_text_layer(GRect(155, TIME_Y - 5, 36, 18),
-                                       label_font, GTextAlignmentLeft);
-  layer_add_child(window_layer, text_layer_get_layer(s_ampm_layer));
+  // AM/PM annunciators above the seconds, level with the top of the big
+  // digits.
+  s_ampm_layer = layer_create(GRect(151, TIME_Y, 40, 5 * ANNUNCIATOR_PX));
+  layer_set_update_proc(s_ampm_layer, prv_ampm_update_proc);
+  layer_add_child(window_layer, s_ampm_layer);
 
   s_time_sec_layer = prv_create_seg_display(
-      GRect(155, TIME_Y + 42 - 23, 36, 23), "88", s_time_sec_buf,
+      GRect(154, TIME_Y + 42 - 23, 36, 23), "88", s_time_sec_buf,
       GTextAlignmentLeft, 15, 23, 3, 4, prv_seg_display_update_proc);
   layer_add_child(window_layer, s_time_sec_layer);
 
-  s_date_layer = prv_create_seg_display(GRect(18, DATE_ROW_Y, 72, 19), "88-88",
-                                        s_date_buf, GTextAlignmentLeft, 12, 19,
-                                        3, 3, prv_seg_display_update_proc);
+  // Date and week, each centered in its cell either side of the divider.
+  s_date_layer = prv_create_seg_display(
+      GRect(LCD_INNER_X, DATE_ROW_Y, DATE_WEEK_DIVIDER_X - LCD_INNER_X, 19),
+      "88-88", s_date_buf, GTextAlignmentCenter, 12, 19, 3, 3,
+      prv_seg_display_update_proc);
   layer_add_child(window_layer, s_date_layer);
 
-  s_week_label_layer = prv_create_text_layer(GRect(114, DATE_ROW_Y - 1, 67, 26),
-                                             label_font, GTextAlignmentLeft);
-  text_layer_set_text(s_week_label_layer, "WEEK");
-  layer_add_child(window_layer, text_layer_get_layer(s_week_label_layer));
-
   s_week_value_layer = prv_create_seg_display(
-      GRect(155, DATE_ROW_Y, 27, 19), "88", s_week_buf, GTextAlignmentLeft, 12,
-      19, 3, 3, prv_seg_display_update_proc);
+      GRect(DATE_WEEK_DIVIDER_X + 1, DATE_ROW_Y,
+            LCD_INNER_X + LCD_INNER_W - DATE_WEEK_DIVIDER_X - 1, 19),
+      "88/88", s_week_buf,
+      GTextAlignmentCenter, 12, 19, 3, 3, prv_seg_display_update_proc);
   layer_add_child(window_layer, s_week_value_layer);
 
   // Bottom row
@@ -1275,17 +1407,6 @@ static void prv_window_load(Window *window) {
       layer_create(GRect(0, FOOTER_Y, bounds.size.w, bounds.size.h - FOOTER_Y));
   layer_set_update_proc(s_footer_bg_layer, prv_footer_bg_update_proc);
   layer_add_child(window_layer, s_footer_bg_layer);
-
-  // Battery, in reverse colors on the black footer
-  s_battery_label_layer = prv_create_text_layer(GRect(8, FOOTER_Y - 2, 60, 14),
-                                                label_font, GTextAlignmentLeft);
-  text_layer_set_text_color(s_battery_label_layer, GColorWhite);
-  text_layer_set_text(s_battery_label_layer, "BAT");
-  layer_add_child(window_layer, text_layer_get_layer(s_battery_label_layer));
-
-  s_battery_icon_layer = layer_create(GRect(38, FOOTER_Y, 40, 15));
-  layer_set_update_proc(s_battery_icon_layer, prv_battery_icon_update_proc);
-  layer_add_child(window_layer, s_battery_icon_layer);
 
   // Button hints, drawn on top of the black header/footer areas
   s_button_hints_layer = layer_create(bounds);
@@ -1318,15 +1439,13 @@ static void prv_window_unload(Window *window) {
   layer_destroy(s_content_frame_layer);
   text_layer_destroy(s_header_logo_layer);
   text_layer_destroy(s_header_model_layer);
-  text_layer_destroy(s_week_label_layer);
   layer_destroy(s_week_value_layer);
   layer_destroy(s_weekday_strip_layer);
   layer_destroy(s_middle_frame_layer);
-  text_layer_destroy(s_battery_label_layer);
   layer_destroy(s_battery_icon_layer);
   layer_destroy(s_date_layer);
   layer_destroy(s_time_big_layer);
-  text_layer_destroy(s_ampm_layer);
+  layer_destroy(s_ampm_layer);
   layer_destroy(s_time_sec_layer);
   layer_destroy(s_alarm_value_layer);
   layer_destroy(s_bottom_band_layer);

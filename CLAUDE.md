@@ -25,14 +25,15 @@ If dependencies need updating: `pebble package install @rebble/clay`
 ### C Watchface (`src/c/pebble-casual-salaryman.c`)
 
 Single-file watchface using layered rendering:
-- **Segment displays** (`prv_create_seg_display`) for time, seconds, date, week, temperature and alarm: a `pattern` like `"88:88"` drawn as a stippled ghost, with the lit segments of the text on top; digit size, segment thickness and spacing are per display
-- **Custom layer update procs** for battery bars, weekday strip, bottom band
-- **Text layers** only for labels (Gothic) and the header (Orbitron)
+- **Segment displays** (`prv_create_seg_display`) for time, seconds, date, week, temperature and alarm: a `pattern` like `"88:88"` (slots `8`, `-`, `:`, `/`) drawn as a stippled ghost, with the lit segments of the text on top; digit size, segment thickness and spacing are per display
+- **Custom layer update procs** for the battery gauge, weekday strip, bottom band
+- **Annunciators** (`prv_draw_annunciator`): fixed LCD words in a tiny block font, e.g. the AM/PM pair above the seconds, both ghosted with the current one lit (neither in 24h)
+- **Text layers** only for the header (Orbitron); printed labels on the black bands are Gothic 14 bold drawn in update procs
 - **Tick service** subscribes to SECOND_UNIT while seconds are shown, MINUTE_UNIT otherwise (ShowSeconds off, or inside the night range); the tick handler re-checks at each minute and switches
 
 Layout constants:
-- `ROW_TOP_Y (41)`: Weekday strip on a black band
-- `ROW_MIDDLE_Y (70)`: Main time/date/week display
+- `ROW_TOP_Y (41)`: Black band with the battery gauge (left) and weekday strip (right), both drawn by `prv_draw_marker_strip`: printed labels ("BAT", day letters) over an LCD strip of markers, unlit ones stippled ghosts. Battery lights 1-3 cells (rounded up), the weekday strip lights today
+- `ROW_MIDDLE_Y (70)`: Main time display, then date | ISO week as `"48/53"` (this week / weeks in its ISO year), no label
 - `ROW_BOTTOM_Y (173)`: Black band with TEMP and ALARM LCD windows
 
 Settings persistence uses `persist_read_data`/`persist_write_data` with key `1` for `ClaySettings` struct; key `2` holds the last weather reading and its arrival time (`SavedWeather`), blanked after 3 h. Add new fields only at the end of the struct, so older saved copies still load (missing fields keep their defaults).
