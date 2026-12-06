@@ -826,8 +826,12 @@ static void prv_weather_temp_update_proc(Layer *layer, GContext *ctx) {
 #define MARKER_W 9
 #define MARKER_H 5
 #define WEEKDAY_STRIP_W (MARKER_SLOT_W * 7)
-#define BATTERY_CELLS 3
-#define BATTERY_STRIP_W (MARKER_SLOT_W * BATTERY_CELLS)
+// The battery strip keeps the width of three weekday slots, with narrower
+// cells packed closer, like the bars of a battery icon.
+#define BATTERY_STRIP_W (MARKER_SLOT_W * 3)
+#define BATTERY_CELLS 5
+#define BATTERY_CELL_W 7
+#define BATTERY_CELL_PITCH 10
 
 // Draws a printed label (Gothic 14 bold, whose capitals start 5px below the top
 // of the text box) centered over a `w` wide area starting at `x`.
@@ -839,14 +843,16 @@ static void prv_draw_top_row_label(GContext *ctx, const char *text, int x,
                      GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
 
-// Draws a white LCD strip of `count` marker slots starting at `x`, with the
+// Draws a white LCD strip of `w` pixels starting at `x`, holding `count`
+// markers `marker_w` wide, `pitch` apart and centred in the strip, with the
 // markers whose bit is set in `lit_mask` lit and the rest ghosted.
-static void prv_draw_marker_strip(Layer *layer, GContext *ctx, int x,
-                                  int count, uint8_t lit_mask) {
+static void prv_draw_marker_strip(Layer *layer, GContext *ctx, int x, int w,
+                                  int count, int marker_w, int pitch,
+                                  uint8_t lit_mask) {
   int strip_y = TOP_ROW_CONTENT_Y + TOP_ROW_CONTENT_H - MARKER_STRIP_H;
+  int marker_x = x + (w - (count - 1) * pitch - marker_w) / 2;
   int marker_y = strip_y + (MARKER_STRIP_H - MARKER_H) / 2;
-  GRect strip = GRect(x - 1, strip_y, MARKER_SLOT_W * count + 2,
-                      MARKER_STRIP_H);
+  GRect strip = GRect(x, strip_y, w, MARKER_STRIP_H);
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, strip, LCD_WINDOW_RADIUS, GCornersAll);
 
@@ -858,9 +864,8 @@ static void prv_draw_marker_strip(Layer *layer, GContext *ctx, int x,
       if (((lit_mask >> i) & 1) != lit)
         continue;
       graphics_fill_rect(ctx,
-                         GRect(x + i * MARKER_SLOT_W +
-                                   (MARKER_SLOT_W - MARKER_W) / 2,
-                               marker_y, MARKER_W, MARKER_H),
+                         GRect(marker_x + i * pitch, marker_y, marker_w,
+                               MARKER_H),
                          0, GCornerNone);
     }
     if (!lit)
@@ -890,7 +895,8 @@ static void prv_weekday_strip_update_proc(Layer *layer, GContext *ctx) {
     if (day == s_today_index)
       lit_mask |= 1 << i;
   }
-  prv_draw_marker_strip(layer, ctx, strip_x, 7, lit_mask);
+  prv_draw_marker_strip(layer, ctx, strip_x - 1, WEEKDAY_STRIP_W + 2, 7,
+                        MARKER_W, MARKER_SLOT_W, lit_mask);
 }
 
 // Battery gauge: "BAT" over one marker per cell, filled from the left. Its
@@ -902,7 +908,8 @@ static void prv_battery_icon_update_proc(Layer *layer, GContext *ctx) {
     filled = BATTERY_CELLS;
 
   prv_draw_top_row_label(ctx, "BAT", 1, BATTERY_STRIP_W);
-  prv_draw_marker_strip(layer, ctx, 1, BATTERY_CELLS, (1 << filled) - 1);
+  prv_draw_marker_strip(layer, ctx, 0, BATTERY_STRIP_W + 2, BATTERY_CELLS,
+                        BATTERY_CELL_W, BATTERY_CELL_PITCH, (1 << filled) - 1);
 }
 
 // LCD annunciators: fixed words in a tiny block font, 5 rows tall with each

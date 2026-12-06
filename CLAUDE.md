@@ -32,7 +32,7 @@ Single-file watchface using layered rendering:
 - **Tick service** subscribes to SECOND_UNIT while seconds are shown, MINUTE_UNIT otherwise (ShowSeconds off, or inside the night range); the tick handler re-checks at each minute and switches
 
 Layout constants:
-- `ROW_TOP_Y (41)`: Black band with the battery gauge (left) and weekday strip (right), both drawn by `prv_draw_marker_strip`: printed labels ("BAT", day letters) over an LCD strip of markers, unlit ones stippled ghosts. Battery lights 1-3 cells (rounded up), the weekday strip lights today
+- `ROW_TOP_Y (41)`: Black band with the battery gauge (left) and weekday strip (right), both drawn by `prv_draw_marker_strip`: printed labels ("BAT", day letters) over an LCD strip of markers, unlit ones stippled ghosts. Battery lights 1-5 narrower cells (rounded up), the weekday strip lights today
 - `ROW_MIDDLE_Y (70)`: Main time display, then date | ISO week as `"48/53"` (this week / weeks in its ISO year), no label
 - `ROW_BOTTOM_Y (173)`: Black band with TEMP and ALARM LCD windows
 
