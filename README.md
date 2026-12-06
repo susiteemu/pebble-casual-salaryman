@@ -9,10 +9,14 @@ show as faint "ghost" `8`s, as on a real LCD.
 
 ## What's on the face
 
-- **Weekday strip**: MO–SU, with today highlighted (week starts Monday or Sunday)
-- **Time**: large segmented `HH:MM`, with seconds alongside and an AM/PM indicator in 12-hour mode
-- **Date and week**: `DD-MM` or `MM-DD`, plus the ISO week number
-- **Battery**: 10-bar gauge
+- **Weekday strip**: day letters M–S over a row of LCD markers, today's marker
+  lit (week starts Monday or Sunday)
+- **Battery**: "BAT" over a five-cell gauge, 20% per cell
+- **Time**: large segmented `HH:MM`, with seconds alongside and AM/PM
+  indicators above them; the current one is lit in 12-hour mode, neither in
+  24-hour mode
+- **Date and week**: `DD-MM` or `MM-DD`, plus the ISO week as `48/53` (this
+  week / weeks in the year)
 - **TMP**: current temperature from [Open-Meteo](https://open-meteo.com),
   based on your phone's location and refreshed every 30 minutes
 - **AL**: time of the next alarm set on the watch (blank if there is none)
@@ -21,14 +25,14 @@ show as faint "ghost" `8`s, as on a real LCD.
 
 The settings page on the phone uses [Clay](https://github.com/pebble-dev/clay):
 
-| Setting               | Options                                  | Default            |
-| --------------------- | ---------------------------------------- | ------------------ |
-| Clock format          | Watch setting / 24-hour / 12-hour        | Watch setting      |
-| Show seconds          | On / off                                 | On                 |
-| Hide seconds at night | On / off, with night start and end hours | Off (22:00–06:59)  |
-| Date format           | DD-MM / MM-DD                            | DD-MM              |
-| First day of week     | Monday / Sunday                          | Monday             |
-| Temperature unit      | Celsius / Fahrenheit                     | Celsius            |
+| Setting               | Options                                  | Default           |
+| --------------------- | ---------------------------------------- | ----------------- |
+| Clock format          | Watch setting / 24-hour / 12-hour        | Watch setting     |
+| Show seconds          | On / off                                 | On                |
+| Hide seconds at night | On / off, with night start and end hours | Off (22:00–06:59) |
+| Date format           | DD-MM / MM-DD                            | DD-MM             |
+| First day of week     | Monday / Sunday                          | Monday            |
+| Temperature unit      | Celsius / Fahrenheit                     | Celsius           |
 
 When seconds are hidden, whether turned off or during the night hours, the
 watchface updates once a minute instead of every second, which saves battery.
@@ -69,7 +73,3 @@ All digits (time, seconds, date, week, temperature, alarm) are seven-segment
 digits drawn in code, so they share one segment shape at every size. The header
 uses [Orbitron](https://github.com/theleagueof/orbitron) (SIL Open Font
 License; see `resources/fonts/`).
-
-## Documentation
-
-Full SDK docs, tutorials, and API reference: <https://developer.repebble.com>
